@@ -1002,7 +1002,7 @@ class SettingsScreen extends StatelessWidget {
             max: 1.5,
             divisions: 14,
             label: '${(s.textScale * 100).round()}%',
-            onChanged: (v) => _update((x) => s.textScale = v),
+            onChanged: (v) => _update((x) => x.textScale = v),
           ),
           TextButton(
             onPressed: () => _update((x) {
