@@ -1,5 +1,5 @@
 name: eoq_calculator
-description: "A new Flutter project."
+description: "An on-site end of queue calculator for traffic management, with real-time GPS measuring, vehicle counting, history, and easy result sharing."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 0.0.1
+version: 1.0.0+6
 
 environment:
   sdk: ^3.14.0
@@ -40,6 +40,8 @@ dependencies:
   flutter_native_splash: ^2.4.8
   flutter_launcher_icons: ^0.14.4
   geolocator: ^13.0.2
+  share_plus: ^10.1.4
+  path_provider: ^2.1.5
 
 dev_dependencies:
   flutter_test:
@@ -94,6 +96,11 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+flutter_launcher_icons:
+  image_path: "assets/icon.png"
+  android: true
+  ios: false
+
 flutter_native_splash:
   color: "#101418"
   background_image: assets/splash.png

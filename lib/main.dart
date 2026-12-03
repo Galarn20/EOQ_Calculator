@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -43,7 +48,7 @@ const List<Color> accentColors = [
   Color(0xFFD4AF37),
   Color(0xFFC0C0C0),
 ];
-const List<String> themeNames = ['System', 'Light', 'Dark'];
+const List<String> themeNames = ['System', 'Light', 'Dark', 'Dark Gray'];
 
 final ValueNotifier<AppSettings> settings =
 ValueNotifier(AppSettings(0, 0, 1.0));
@@ -75,8 +80,9 @@ class EndOfQueueApp extends StatelessWidget {
       valueListenable: settings,
       builder: (context, s, _) {
         final seed = accentColors[s.accentIndex];
+        final isDarkGray = s.themeIndex == 3;
         return MaterialApp(
-          title: 'End of Queue Calculator',
+          title: 'EoQ Calculator',
           theme: ThemeData(
             useMaterial3: true,
             appBarTheme: const AppBarTheme(centerTitle: false, elevation: 0),
@@ -107,6 +113,7 @@ class EndOfQueueApp extends StatelessWidget {
           darkTheme: ThemeData(
             useMaterial3: true,
             appBarTheme: const AppBarTheme(centerTitle: false, elevation: 0),
+            scaffoldBackgroundColor: isDarkGray ? const Color(0xFF21262D) : null,
             filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             )),
@@ -130,12 +137,15 @@ class EndOfQueueApp extends StatelessWidget {
               onPrimaryContainer: Colors.black,
               onSecondary: Colors.black,
               onSecondaryContainer: Colors.black,
+              surface: isDarkGray ? const Color(0xFF2D333B) : null,
+              surfaceContainerHigh: isDarkGray ? const Color(0xFF373E47) : null,
             ),
           ),
           themeMode: [
             ThemeMode.system,
             ThemeMode.light,
-            ThemeMode.dark
+            ThemeMode.dark,
+            ThemeMode.dark,
           ][s.themeIndex],
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
@@ -165,20 +175,22 @@ final List<CountRecord> history = [];
 
 // One saved count: road, directions, duration, per-class counts, the calculator inputs and the result.
 class CountRecord {
-  final DateTime when;
-  final String dirA;
-  final String dirB;
-  final int durationMins;
-  final List<int> countsA;
-  final List<int> countsB;
+  DateTime when;
+  String dirA;
+  String dirB;
+  int durationMins;
+  List<int> countsA;
+  List<int> countsB;
   String roadName;
   String stopText = '5';
   String lenText = '';
   String speedText = '';
   CalcResult? result;
+  bool isManual;
+
   CountRecord(this.when, this.dirA, this.dirB, this.durationMins, this.countsA,
       this.countsB,
-      {this.roadName = ''});
+      {this.roadName = '', this.isManual = false});
 }
 
 // The output of the queue calculation for one count.
@@ -217,6 +229,7 @@ Map<String, dynamic> recordToMap(CountRecord r) => {
   'mins': r.durationMins,
   'countsA': r.countsA,
   'countsB': r.countsB,
+  'isManual': r.isManual,
   'result': r.result == null
       ? null
       : {
@@ -238,6 +251,7 @@ CountRecord recordFromMap(Map<String, dynamic> m) {
     List<int>.from(m['countsA']),
     List<int>.from(m['countsB']),
     roadName: (m['road'] ?? '') as String,
+    isManual: (m['isManual'] ?? false) as bool,
   );
   r.stopText = (m['stop'] ?? '5') as String;
   r.lenText = (m['len'] ?? '') as String;
@@ -360,7 +374,43 @@ class _SetupScreenState extends State<SetupScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkResume());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _checkFirstLaunchDisclaimer();
+      if (mounted) await _checkResume();
+    });
+  }
+
+  Future<void> _checkFirstLaunchDisclaimer() async {
+    if (!kReleaseMode) return;
+    final prefs = await SharedPreferences.getInstance();
+    final accepted = prefs.getBool('disclaimer_accepted') ?? false;
+    if (accepted || !mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Disclaimer'),
+        content: const SingleChildScrollView(
+          child: Text(
+            'This application was designed for Western Australia; rules and requirements may be different elsewhere. '
+            'Calculations provide estimations based on user-entered traffic data and mathematical queue formulas for general reference and operational guidance only. '
+            'This app and its developers take no responsibility for the information provided in this app or any decisions made using it. '
+            'Always ensure site-specific compliance with local traffic management guidelines, regulations, and official engineering assessments.',
+            style: TextStyle(fontSize: 14, height: 1.3),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () async {
+              await prefs.setBool('disclaimer_accepted', true);
+              if (context.mounted) Navigator.pop(context);
+            },
+            child: const Text('I Understand & Agree'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _checkResume() async {
@@ -400,18 +450,55 @@ class _SetupScreenState extends State<SetupScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('End of Queue Calculator'), actions: [
-        IconButton(
-          icon: const Icon(Icons.settings),
-          onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const SettingsScreen())),
+      appBar: AppBar(
+        title: const Text(
+          'End of Queue Calculator',
+          maxLines: 2,
+          softWrap: true,
+          overflow: TextOverflow.ellipsis,
         ),
-        IconButton(
-          icon: const Icon(Icons.history),
-          onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const HistoryScreen())),
-        ),
-      ]),
+        toolbarHeight: 86,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 112,
+                  height: 35,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.settings, size: 16),
+                    label: const Text('Settings', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    onPressed: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                SizedBox(
+                  width: 112,
+                  height: 35,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.history, size: 16),
+                    label: const Text('History', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    onPressed: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const HistoryScreen())),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         const _SectionBanner(icon: Icons.alt_route, title: 'Count setup', subtitle: 'Configure your road and counting directions'),
         const SizedBox(height: 16),
@@ -420,6 +507,7 @@ class _SetupScreenState extends State<SetupScreen> {
               'time, then press Start. Tap the vehicle class each time a vehicle '
               'passes. Use Undo for mistakes. When time runs out the count locks, '
               'then you can calculate the end of queue.',
+          style: TextStyle(fontSize: 16, height: 1.3),
         ),
         const SizedBox(height: 16),
         TextField(
@@ -438,7 +526,10 @@ class _SetupScreenState extends State<SetupScreen> {
           onSelectionChanged: (s) => setState(() => pair = s.first),
         ),
         const SizedBox(height: 16),
-        Text('Count duration: $mins min'),
+        Text(
+          'Count duration: $mins min',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
         Slider(
           value: mins.toDouble(),
           min: 1,
@@ -986,8 +1077,9 @@ class SettingsScreen extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           SegmentedButton<int>(
+            showSelectedIcon: false,
             segments: [
-              for (int i = 0; i < 3; i++)
+              for (int i = 0; i < 4; i++)
                 ButtonSegment(value: i, label: Text(themeNames[i])),
             ],
             selected: {s.themeIndex},
@@ -1022,6 +1114,30 @@ class SettingsScreen extends StatelessWidget {
             onPressed: () => Navigator.push(context,
                 MaterialPageRoute(builder: (_) => const FeedbackScreen())),
           ),
+          const SizedBox(height: 16),
+          const Text('About & Version',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text(
+            'EoQ Calculator v1.0.0',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.history_edu),
+            label: const Text('View Changelog'),
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ChangelogScreen())),
+          ),
+          const Divider(height: 32),
+          const Text('Disclaimer',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text(
+            'This application was designed for Western Australia; rules and requirements may be different elsewhere. Calculations provide estimations based on user-entered traffic data and mathematical queue formulas for general reference and operational guidance only. This app and its developers take no responsibility for the information provided in this app or any decisions made using it. Always ensure site-specific compliance with local traffic management guidelines, regulations, and official engineering assessments.',
+            style: TextStyle(fontSize: 13, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 16),
         ]),
       ),
     );
@@ -1115,6 +1231,7 @@ class _CountScreenState extends State<CountScreen> {
   List<int> countsA = List<int>.filled(5, 0);
   List<int> countsB = List<int>.filled(5, 0);
   List<List<int>> undoStack = [];
+  late DateTime startTime;
   late DateTime endsAt;
   int remaining = 0;
   Timer? timer;
@@ -1132,8 +1249,10 @@ class _CountScreenState extends State<CountScreen> {
       countsB = List.of(r.countsB);
       undoStack = r.undoStack.map((e) => List<int>.of(e)).toList();
       endsAt = r.endsAt;
+      startTime = endsAt.subtract(Duration(minutes: widget.mins));
     } else {
-      endsAt = DateTime.now().add(Duration(minutes: widget.mins));
+      startTime = DateTime.now();
+      endsAt = startTime.add(Duration(minutes: widget.mins));
       _persist();
     }
     _tick();
@@ -1160,9 +1279,9 @@ class _CountScreenState extends State<CountScreen> {
     timer?.cancel();
     locked = true;
     remaining = 0;
-    record = CountRecord(DateTime.now(), widget.dirA, widget.dirB, widget.mins,
+    record = CountRecord(startTime, widget.dirA, widget.dirB, widget.mins,
         List.of(countsA), List.of(countsB),
-        roadName: widget.road);
+        roadName: widget.road, isManual: false);
     history.add(record!);
     saveHistory();
     saveInProgress(null);
@@ -1283,7 +1402,7 @@ class _CountScreenState extends State<CountScreen> {
       child: Scaffold(
         appBar: AppBar(title: Text(locked ? 'Count locked' : 'Counting  $m:$s')),
         body: Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 40),
           child: Column(children: [
             Expanded(
               child: SingleChildScrollView(
@@ -1296,6 +1415,7 @@ class _CountScreenState extends State<CountScreen> {
                     ]),
               ),
             ),
+            const SizedBox(height: 8),
             Row(children: [
               if (!locked) ...[
                 Expanded(
@@ -1316,12 +1436,13 @@ class _CountScreenState extends State<CountScreen> {
               if (locked)
                 Expanded(
                   child: FilledButton(
+                    style: FilledButton.styleFrom(minimumSize: const Size(0, 64)),
                     onPressed: () => Navigator.pushReplacement(
                       context,
                       MaterialPageRoute(
                           builder: (_) => ResultScreen(record: record!)),
                     ),
-                    child: const Text('Calculate'),
+                    child: const Text('Calculate', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   ),
                 ),
             ]),
@@ -1350,6 +1471,27 @@ class _ResultScreenState extends State<ResultScreen> {
   late final TextEditingController roadCtl =
   TextEditingController(text: widget.record.roadName);
 
+  int speedMode = 0; // 0 for 40, 1 for 60, 2 for editable
+  final GlobalKey _repaintBoundaryKey = GlobalKey();
+  bool _capturingFullResult = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final val = speedCtl.text.trim();
+    if (val == '40') {
+      speedMode = 0;
+    } else if (val == '60') {
+      speedMode = 1;
+    } else {
+      speedMode = 2;
+      if (val.isEmpty) {
+        speedCtl.text = '40';
+        speedMode = 0;
+      }
+    }
+  }
+
   void _runCalc() {
     final stop = int.tryParse(stopCtl.text);
     final len = double.tryParse(lenCtl.text);
@@ -1368,15 +1510,233 @@ class _ResultScreenState extends State<ResultScreen> {
     saveHistory();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Future<void> _shareAsImage() async {
+    if (_capturingFullResult || !mounted) return;
+
+    try {
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => _capturingFullResult = true);
+
+      late Uint8List pngBytes;
+
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (attempt > 0) {
+            await Future<void>.delayed(
+              Duration(milliseconds: 250 * attempt),
+            );
+            if (!mounted) return;
+            setState(() {});
+          }
+
+          await WidgetsBinding.instance.endOfFrame;
+          if (!mounted) return;
+
+          final boundary = _repaintBoundaryKey
+              .currentContext?.findRenderObject();
+
+          if (boundary is! RenderRepaintBoundary ||
+              !boundary.hasSize) {
+            throw StateError('Full result is not ready.');
+          }
+
+          if (boundary.size.isEmpty) {
+            throw StateError('Empty result size.');
+          }
+
+          final ratio = min(
+            2.0,
+            4096.0 / max(
+              boundary.size.width,
+              boundary.size.height,
+            ),
+          );
+
+          final image = await boundary.toImage(
+            pixelRatio: ratio,
+          );
+
+          try {
+            final pixels = await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            );
+
+            if (pixels == null) {
+              throw StateError('Could not read image pixels.');
+            }
+
+            final rgba = pixels.buffer.asUint8List(
+              pixels.offsetInBytes,
+              pixels.lengthInBytes,
+            );
+
+            bool hasVisiblePixels = false;
+
+            for (int i = 3; i < rgba.length; i += 4) {
+              if (rgba[i] != 0) {
+                hasVisiblePixels = true;
+                break;
+              }
+            }
+
+            if (!hasVisiblePixels) {
+              throw StateError('Result image is blank.');
+            }
+
+            final data = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+
+            if (data == null) {
+              throw StateError('PNG encoding failed.');
+            }
+
+            pngBytes = data.buffer.asUint8List(
+              data.offsetInBytes,
+              data.lengthInBytes,
+            );
+          } finally {
+            image.dispose();
+          }
+
+          break;
+        } catch (error) {
+          debugPrint(
+            'EOQ image attempt ${attempt + 1}/3: $error',
+          );
+
+          if (attempt == 2) rethrow;
+        }
+      }
+
+      if (!mounted) return;
+
+      setState(() => _capturingFullResult = false);
+      await WidgetsBinding.instance.endOfFrame;
+
+      final tempDir = await getTemporaryDirectory();
+
+      final file = File(
+        '${tempDir.path}/eoq_result_'
+            '${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+
+      await file.writeAsBytes(pngBytes, flush: true);
+
+      if (mounted) {
+        await Share.shareXFiles([
+          XFile(file.path, mimeType: 'image/png'),
+        ]);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Could not share full result: $error',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && _capturingFullResult) {
+        setState(() => _capturingFullResult = false);
+      }
+    }
+  }
+
+  Future<void> _shareAsText() async {
     final r = widget.record;
     final res = r.result;
     final totalA = r.countsA.reduce((a, b) => a + b);
     final totalB = r.countsB.reduce((a, b) => a + b);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Result')),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
+
+    final buffer = StringBuffer();
+    buffer.writeln('=== End of Queue Calculator Result ===');
+    if (r.roadName.isNotEmpty) buffer.writeln('Road: ${r.roadName}');
+    buffer.writeln('Date: ${r.when.toString().substring(0, 16)}');
+    buffer.writeln('Duration: ${r.durationMins} mins');
+    buffer.writeln('Count type: ${r.isManual ? 'Counts entered manually' : 'Counts timed in the app'}');
+    buffer.writeln('${r.dirA}: $totalA vehicles');
+    for (int i = 0; i < 5; i++) {
+      buffer.writeln('   ${classNames[i]}: ${r.countsA[i]}');
+    }
+    buffer.writeln('${r.dirB}: $totalB vehicles');
+    for (int i = 0; i < 5; i++) {
+      buffer.writeln('   ${classNames[i]}: ${r.countsB[i]}');
+    }
+    buffer.writeln('------------------------------------');
+    if (res != null) {
+      buffer.writeln('Expected End of Queue: ${res.queueMax.toStringAsFixed(1)} m');
+      buffer.writeln('Queue (${r.dirA}): ${res.queueA.toStringAsFixed(1)} m');
+      buffer.writeln('Queue (${r.dirB}): ${res.queueB.toStringAsFixed(1)} m');
+      buffer.writeln('Clearance Status: ${res.overBySecs > 0 ? 'Exceeds hold time by ${res.overBySecs} s' : 'Clears safely within hold time'}');
+      buffer.writeln('Last vehicle clearance: ${res.clearSecs.toStringAsFixed(0)} s');
+      buffer.writeln('Total clearance (both approaches): ${res.totalClearSecs.toStringAsFixed(0)} s');
+    }
+    await Share.share(buffer.toString());
+  }
+
+  void _showShareOptions() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Export / Share Result',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 16),
+              ListTile(
+                leading: const Icon(Icons.image_outlined, size: 28),
+                title: const Text('Share as Image (Screenshot)', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Export result view as a high-resolution PNG image'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Future<void>.delayed(const Duration(milliseconds: 400), () async {
+                    if (mounted) await _shareAsImage();
+                  });
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.text_snippet_outlined, size: 28),
+                title: const Text('Share as Text Summary', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Export formatted details and vehicle counts as text'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _shareAsText();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final r = widget.record;
+    final res = r.result;
+    final totalA = r.countsA.reduce((a, b) => a + b);
+    final totalB = r.countsB.reduce((a, b) => a + b);
+    final resultContent = RepaintBoundary(
+          key: _repaintBoundaryKey,
+          child: Container(
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF101418) : Colors.white,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
         const _SectionBanner(icon: Icons.analytics_outlined, title: 'Count summary'),
         const SizedBox(height: 16),
         TextField(
@@ -1389,9 +1749,32 @@ class _ResultScreenState extends State<ResultScreen> {
           },
         ),
         const SizedBox(height: 12),
-        Text('${r.dirA}: $totalA vehicles    ${r.dirB}: $totalB vehicles',
-            style: const TextStyle(fontSize: 18)),
-        Text('Counted over ${r.durationMins} min'),
+        Text(
+          'Count Date & Time: ${r.when.day.toString().padLeft(2, '0')}/${r.when.month.toString().padLeft(2, '0')}/${r.when.year} at ${r.when.hour.toString().padLeft(2, '0')}:${r.when.minute.toString().padLeft(2, '0')}',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: scheme.primary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Counted over ${r.durationMins} min',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          r.isManual ? 'Counts added manually' : 'Counts timed in the app',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: r.isManual ? Colors.orange.shade700 : scheme.primary,
+          ),
+        ),
         const SizedBox(height: 8),
         Table(
           columnWidths: const {
@@ -1402,22 +1785,39 @@ class _ResultScreenState extends State<ResultScreen> {
           children: [
             TableRow(children: [
               const Text('Class',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               Text(r.dirA,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 13)),
+                      fontWeight: FontWeight.bold, fontSize: 16)),
               Text(r.dirB,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 13)),
+                      fontWeight: FontWeight.bold, fontSize: 16)),
             ]),
             for (int i = 0; i < 5; i++)
               TableRow(children: [
-                Text(classNames[i]),
-                Text('${r.countsA[i]}', textAlign: TextAlign.center),
-                Text('${r.countsB[i]}', textAlign: TextAlign.center),
+                Text(classNames[i], style: const TextStyle(fontSize: 15)),
+                Text('${r.countsA[i]}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
+                Text('${r.countsB[i]}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
               ]),
+            TableRow(children: [
+              Divider(color: scheme.outlineVariant, thickness: 1.5, height: 16),
+              Divider(color: scheme.outlineVariant, thickness: 1.5, height: 16),
+              Divider(color: scheme.outlineVariant, thickness: 1.5, height: 16),
+            ]),
+            TableRow(children: [
+              const Text('Total',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+              Text('$totalA',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 17)),
+              Text('$totalB',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 17)),
+            ]),
           ],
         ),
         const SizedBox(height: 12),
@@ -1433,12 +1833,39 @@ class _ResultScreenState extends State<ResultScreen> {
             keyboardType: TextInputType.number,
             decoration:
             const InputDecoration(labelText: 'Worksite length, TC to TC (m)')),
-        const SizedBox(height: 10),
-        TextField(
-            controller: speedCtl,
-            keyboardType: TextInputType.number,
-            decoration:
-            const InputDecoration(labelText: 'Worksite speed limit (km/h)')),
+        const SizedBox(height: 12),
+        const Text('Worksite speed limit', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            style: ButtonStyle(
+              minimumSize: WidgetStateProperty.all(const Size(0, 64)),
+              padding: WidgetStateProperty.all(const EdgeInsets.symmetric(vertical: 18, horizontal: 16)),
+            ),
+            segments: const [
+              ButtonSegment(value: 0, label: Text('40 km/h', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+              ButtonSegment(value: 1, label: Text('60 km/h', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+              ButtonSegment(value: 2, label: Text('Other', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+            ],
+            selected: {speedMode},
+            onSelectionChanged: (v) {
+              setState(() {
+                speedMode = v.first;
+                if (speedMode == 0) speedCtl.text = '40';
+                if (speedMode == 1) speedCtl.text = '60';
+              });
+            },
+          ),
+        ),
+        if (speedMode == 2) ...[
+          const SizedBox(height: 10),
+          TextField(
+              controller: speedCtl,
+              keyboardType: TextInputType.number,
+              decoration:
+              const InputDecoration(labelText: 'Custom speed limit (km/h)')),
+        ],
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
@@ -1452,22 +1879,132 @@ class _ResultScreenState extends State<ResultScreen> {
         ),
         if (res != null) ...[
           const Divider(height: 32),
-          Text('Queue ${r.dirA}: ${res.queueA.toStringAsFixed(1)} m'),
-          Text('Queue ${r.dirB}: ${res.queueB.toStringAsFixed(1)} m'),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                res.overBySecs > 0 ? Icons.warning_rounded : Icons.check_circle_rounded,
+                color: res.overBySecs > 0 ? Colors.red : Colors.green,
+                size: 26,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'EXPECTED END OF QUEUE',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.2,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
-          _SectionBanner(icon: Icons.straighten, title: '${res.queueMax.toStringAsFixed(1)} m', subtitle: 'Expected end of queue'),
+          Card(
+            elevation: 4,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(
+                color: res.overBySecs > 0 ? Colors.red.shade400 : Colors.green.shade400,
+                width: 1.5,
+              ),
+            ),
+            color: res.overBySecs > 0
+                ? (Theme.of(context).brightness == Brightness.dark ? Colors.red.shade900.withValues(alpha: 0.35) : Colors.red.shade50)
+                : (Theme.of(context).brightness == Brightness.dark ? Colors.green.shade900.withValues(alpha: 0.35) : Colors.green.shade50),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '${res.queueMax.toStringAsFixed(1)} m',
+                      style: TextStyle(
+                        fontSize: 48,
+                        fontWeight: FontWeight.w600,
+                        color: res.overBySecs > 0
+                            ? (Theme.of(context).brightness == Brightness.dark ? Colors.red.shade200 : Colors.red.shade900)
+                            : (Theme.of(context).brightness == Brightness.dark ? Colors.green.shade200 : Colors.green.shade900),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    res.overBySecs > 0
+                        ? 'Exceeds hold time by ${res.overBySecs} seconds!'
+                        : 'Queue clears within hold time',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: res.overBySecs > 0
+                          ? (Theme.of(context).brightness == Brightness.dark ? Colors.red.shade300 : Colors.red.shade700)
+                          : (Theme.of(context).brightness == Brightness.dark ? Colors.green.shade300 : Colors.green.shade700),
+                    ),
+                  ),
+                  const Divider(height: 24, thickness: 1.5),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text('Queue (${r.dirA}):', style: const TextStyle(fontWeight: FontWeight.w500)),
+                      Text('${res.queueA.toStringAsFixed(1)} m', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text('Queue (${r.dirB}):', style: const TextStyle(fontWeight: FontWeight.w500)),
+                      Text('${res.queueB.toStringAsFixed(1)} m', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Divider(height: 16),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Text('Time to clear last vehicle:', style: TextStyle(fontWeight: FontWeight.w500, fontSize: 15)),
+                      Text('${res.clearSecs.toStringAsFixed(0)} s', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Text('Total clearance (both approaches):', style: TextStyle(fontWeight: FontWeight.w500, fontSize: 15)),
+                      Text('${res.totalClearSecs.toStringAsFixed(0)} s', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        if (res != null) ...[
           const SizedBox(height: 12),
-          Text('Time to clear last vehicle: ${res.clearSecs.toStringAsFixed(0)} s'),
-          Text('Total clearance, both approaches: ${res.totalClearSecs.toStringAsFixed(0)} s'),
-          const SizedBox(height: 8),
-          res.overBySecs > 0
-              ? Text(
-              'Total clearance exceeds the hold time by ${res.overBySecs} s',
-              style: const TextStyle(
-                  color: Colors.red, fontWeight: FontWeight.bold))
-              : const Text('Queue clears within the hold time',
-              style: TextStyle(
-                  color: Colors.green, fontWeight: FontWeight.bold)),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _showShareOptions,
+              icon: const Icon(Icons.share_rounded),
+              label: const Padding(
+                padding: EdgeInsets.all(10),
+                child: Text('Share / Export Result', style: TextStyle(fontSize: 18)),
+              ),
+            ),
+          ),
         ],
         const SizedBox(height: 16),
         SizedBox(
@@ -1481,7 +2018,27 @@ class _ResultScreenState extends State<ResultScreen> {
             ),
           ),
         ),
-      ]),
+              ],
+            ),
+          ),
+        );
+    return Scaffold(
+      appBar: AppBar(title: const Text('Result')),
+      body: _capturingFullResult
+          ? LayoutBuilder(
+              builder: (context, constraints) => OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minWidth: max(0.0, constraints.maxWidth - 32),
+                  maxWidth: max(0.0, constraints.maxWidth - 32),
+                  minHeight: 0,
+                  maxHeight: double.infinity,
+                  child: resultContent,
+              ),
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: resultContent,
+            ),
     );
   }
 }
@@ -1530,11 +2087,32 @@ class _HistoryScreenState extends State<HistoryScreen> {
             title: Text(
                 '${r.roadName.isEmpty ? '' : '[${r.roadName}] '}${r.dirA} $a  /  ${r.dirB} $b'),
             subtitle: Text(
-                '${r.when.toString().substring(0, 16)}  |  ${r.durationMins} min'
+                '${r.when.toString().substring(0, 16)}  |  ${r.durationMins} min  |  ${r.isManual ? 'Manual' : 'Timed'}'
                     '${r.result != null ? '  |  queue ${r.result!.queueMax.toStringAsFixed(1)} m' : ''}'),
-            trailing: IconButton(
-              icon: const Icon(Icons.delete_outline),
-              onPressed: () => _confirmDelete(r),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (r.isManual)
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined),
+                    tooltip: 'Edit Manual Entry',
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ManualEntryScreen(
+                          dirA: r.dirA,
+                          dirB: r.dirB,
+                          road: r.roadName,
+                          existingRecord: r,
+                        ),
+                      ),
+                    ).then((_) => setState(() {})),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => _confirmDelete(r),
+                ),
+              ],
             ),
             onTap: () => Navigator.push(
               context,
@@ -1550,23 +2128,71 @@ class _HistoryScreenState extends State<HistoryScreen> {
 // ---------- Screen 5: manual entry ----------
 class ManualEntryScreen extends StatefulWidget {
   final String dirA, dirB, road;
+  final CountRecord? existingRecord;
   const ManualEntryScreen(
       {super.key,
         required this.dirA,
         required this.dirB,
-        required this.road});
+        required this.road,
+        this.existingRecord});
   @override
   State<ManualEntryScreen> createState() => _ManualEntryScreenState();
 }
 
 class _ManualEntryScreenState extends State<ManualEntryScreen> {
-  final durCtl = TextEditingController(text: '5');
-  late final TextEditingController nameA =
-  TextEditingController(text: widget.dirA);
-  late final TextEditingController nameB =
-  TextEditingController(text: widget.dirB);
-  final ctlA = List.generate(5, (_) => TextEditingController(text: '0'));
-  final ctlB = List.generate(5, (_) => TextEditingController(text: '0'));
+  late final TextEditingController durCtl;
+  late final TextEditingController nameA;
+  late final TextEditingController nameB;
+  late final List<TextEditingController> ctlA;
+  late final List<TextEditingController> ctlB;
+  late DateTime selectedDateTime;
+
+  @override
+  void initState() {
+    super.initState();
+    final rec = widget.existingRecord;
+    if (rec != null) {
+      durCtl = TextEditingController(text: rec.durationMins.toString());
+      nameA = TextEditingController(text: rec.dirA);
+      nameB = TextEditingController(text: rec.dirB);
+      ctlA = List.generate(5, (i) => TextEditingController(text: rec.countsA[i].toString()));
+      ctlB = List.generate(5, (i) => TextEditingController(text: rec.countsB[i].toString()));
+      selectedDateTime = rec.when;
+    } else {
+      durCtl = TextEditingController(text: '5');
+      nameA = TextEditingController(text: widget.dirA);
+      nameB = TextEditingController(text: widget.dirB);
+      ctlA = List.generate(5, (_) => TextEditingController(text: '0'));
+      ctlB = List.generate(5, (_) => TextEditingController(text: '0'));
+      selectedDateTime = DateTime.now();
+    }
+  }
+
+  Future<void> _pickDateTime() async {
+    final pickedDate = await showDatePicker(
+      context: context,
+      initialDate: selectedDateTime,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (pickedDate == null || !mounted) return;
+
+    final pickedTime = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(selectedDateTime),
+    );
+    if (pickedTime == null || !mounted) return;
+
+    setState(() {
+      selectedDateTime = DateTime(
+        pickedDate.year,
+        pickedDate.month,
+        pickedDate.day,
+        pickedTime.hour,
+        pickedTime.minute,
+      );
+    });
+  }
 
   void _submit() {
     final dur = int.tryParse(durCtl.text);
@@ -1579,9 +2205,30 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
     final b = ctlB.map((c) => int.tryParse(c.text) ?? 0).toList();
     final labelA = nameA.text.trim().isEmpty ? widget.dirA : nameA.text.trim();
     final labelB = nameB.text.trim().isEmpty ? widget.dirB : nameB.text.trim();
-    final rec = CountRecord(DateTime.now(), labelA, labelB, dur, a, b,
-        roadName: widget.road);
-    history.add(rec);
+
+    final rec = widget.existingRecord ??
+        CountRecord(selectedDateTime, labelA, labelB, dur, a, b,
+            roadName: widget.road, isManual: true);
+
+    if (widget.existingRecord != null) {
+      rec.when = selectedDateTime;
+      rec.dirA = labelA;
+      rec.dirB = labelB;
+      rec.durationMins = dur;
+      rec.countsA = a;
+      rec.countsB = b;
+      rec.roadName = widget.road;
+      rec.isManual = true;
+      final stop = int.tryParse(rec.stopText);
+      final len = double.tryParse(rec.lenText);
+      final speed = double.tryParse(rec.speedText);
+      if (stop != null && stop > 0 && len != null && speed != null && speed > 0) {
+        rec.result = calculate(rec, stop, len, speed);
+      }
+    } else {
+      history.add(rec);
+    }
+
     saveHistory();
     Navigator.pushReplacement(
         context, MaterialPageRoute(builder: (_) => ResultScreen(record: rec)));
@@ -1594,12 +2241,24 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
       body: ListView(padding: const EdgeInsets.all(16), children: [
         const _SectionBanner(icon: Icons.edit_note, title: 'Manual count', subtitle: 'Enter totals for each approach'),
         const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: _pickDateTime,
+          icon: const Icon(Icons.calendar_today),
+          label: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              'Date & Time: ${selectedDateTime.day.toString().padLeft(2, '0')}/${selectedDateTime.month.toString().padLeft(2, '0')}/${selectedDateTime.year} ${selectedDateTime.hour.toString().padLeft(2, '0')}:${selectedDateTime.minute.toString().padLeft(2, '0')}',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         TextField(
             controller: durCtl,
             keyboardType: TextInputType.number,
             decoration:
             const InputDecoration(labelText: 'Count duration (mins)')),
-        const SizedBox(height: 12),
+            const SizedBox(height: 12),
         Row(children: [
           const Expanded(flex: 4, child: Text('Class')),
           const SizedBox(width: 8),
@@ -1761,6 +2420,37 @@ class _SectionBanner extends StatelessWidget {
           ],
         ])),
       ]),
+    );
+  }
+}
+
+class ChangelogScreen extends StatelessWidget {
+  const ChangelogScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Changelog')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [
+          _SectionBanner(icon: Icons.update, title: 'Version 1.0.0', subtitle: 'Initial release'),
+          SizedBox(height: 12),
+          Text(
+            'First release: EoQ Calculator.\n'
+            '• Count vehicles by class.\n'
+            '• Estimate queue distance from worksite details and speed limits.\n'
+            '• Measure distance with GPS and stationary filtering.\n'
+            '• View colour-coded results and calculation breakdown.\n'
+            '• Choose an accent colour.\n'
+            '• Save, edit and revisit history with custom date and time.\n'
+            '• Share results as an image or text.\n'
+            '• Choose 40 km/h, 60 km/h or a custom speed limit.\n'
+            '• Optional dark gray theme.',
+            style: TextStyle(fontSize: 15, height: 1.4),
+          ),
+        ],
+      ),
     );
   }
 }
