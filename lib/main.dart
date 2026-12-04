@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,6 +27,12 @@ Future<void> main() async {
 // Link to the Google Form shown on the Feedback screen. Change it here if the form changes.
 const String feedbackUrl =
     'https://docs.google.com/forms/d/e/1FAIpQLSfzprnyx3kPtx-0Ymb4rfDu-pm3AfexJo8EQyVvSTBoxgcZJQ/viewform';
+const String contactUrl =
+    'https://docs.google.com/forms/d/e/1FAIpQLSd9HMkuLtbmE5gfSCD2HP01a4zQFeHIJPQYkqfPcArVL3A0kg/viewform?usp=publish-editor';
+const String privacyPolicyUrl =
+    'https://docs.google.com/document/d/1oUAvQ-iaJZ6HSLPSzSKDRWTeovLDZYCaQOkqUCc6AgM/edit?usp=sharing';
+const String appVersion = 'v1.0.1m';
+const String appVersionDisplay = 'V1.0.1m';
 
 // ---------- Settings (colour, background, text size) ----------
 // Holds the three user settings: accent colour, light/dark/system background, text size.
@@ -181,6 +190,8 @@ class CountRecord {
   int durationMins;
   List<int> countsA;
   List<int> countsB;
+  int cyclistsA;
+  int cyclistsB;
   String roadName;
   String stopText = '5';
   String lenText = '';
@@ -190,7 +201,8 @@ class CountRecord {
 
   CountRecord(this.when, this.dirA, this.dirB, this.durationMins, this.countsA,
       this.countsB,
-      {this.roadName = '', this.isManual = false});
+      {this.roadName = '', this.isManual = false,
+        this.cyclistsA = 0, this.cyclistsB = 0});
 }
 
 // The output of the queue calculation for one count.
@@ -207,9 +219,11 @@ class InProgress {
   final int mins;
   final DateTime endsAt;
   final List<int> countsA, countsB;
+  final int cyclistsA, cyclistsB;
   final List<List<int>> undoStack;
   InProgress(this.dirA, this.dirB, this.roadName, this.mins, this.endsAt,
-      this.countsA, this.countsB, this.undoStack);
+      this.countsA, this.countsB, this.undoStack,
+      {this.cyclistsA = 0, this.cyclistsB = 0});
 }
 
 InProgress? inProgress;
@@ -229,6 +243,8 @@ Map<String, dynamic> recordToMap(CountRecord r) => {
   'mins': r.durationMins,
   'countsA': r.countsA,
   'countsB': r.countsB,
+  if (r.cyclistsA != 0) 'cyclistsA': r.cyclistsA,
+  if (r.cyclistsB != 0) 'cyclistsB': r.cyclistsB,
   'isManual': r.isManual,
   'result': r.result == null
       ? null
@@ -252,6 +268,8 @@ CountRecord recordFromMap(Map<String, dynamic> m) {
     List<int>.from(m['countsB']),
     roadName: (m['road'] ?? '') as String,
     isManual: (m['isManual'] ?? false) as bool,
+    cyclistsA: (m['cyclistsA'] as int?) ?? 0,
+    cyclistsB: (m['cyclistsB'] as int?) ?? 0,
   );
   r.stopText = (m['stop'] ?? '5') as String;
   r.lenText = (m['len'] ?? '') as String;
@@ -303,6 +321,8 @@ Future<void> saveInProgress(InProgress? p) async {
         'endsAt': p.endsAt.toIso8601String(),
         'countsA': p.countsA,
         'countsB': p.countsB,
+        'cyclistsA': p.cyclistsA,
+        'cyclistsB': p.cyclistsB,
         'undo': p.undoStack,
       }));
 }
@@ -321,6 +341,8 @@ Future<void> loadInProgress() async {
     List<int>.from(m['countsA']),
     List<int>.from(m['countsB']),
     (m['undo'] as List).map((e) => List<int>.from(e)).toList(),
+    cyclistsA: (m['cyclistsA'] as int?) ?? 0,
+    cyclistsB: (m['cyclistsB'] as int?) ?? 0,
   );
 }
 
@@ -377,7 +399,58 @@ class _SetupScreenState extends State<SetupScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _checkFirstLaunchDisclaimer();
       if (mounted) await _checkResume();
+      if (mounted) await _checkForUpdate();
     });
+  }
+
+  Future<void> _checkForUpdate() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final currentVersion = info.version;
+
+      final response = await http.get(Uri.parse('https://raw.githubusercontent.com/galarn/eoq_calculator/main/version.json'))
+          .timeout(const Duration(seconds: 4));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final remoteVersion = data['version'] as String?;
+        if (remoteVersion != null && remoteVersion != currentVersion) {
+          final prefs = await SharedPreferences.getInstance();
+          final dismissedVersion = prefs.getString('dismissed_update_version');
+          if (dismissedVersion == remoteVersion) return;
+
+          if (!mounted) return;
+          await showDialog<void>(
+            context: context,
+            barrierDismissible: true,
+            builder: (context) => AlertDialog(
+              title: const Text('Update Available'),
+              content: Text('A new version ($remoteVersion) of EoQ Calculator is available!'),
+              actions: [
+                TextButton(
+                  onPressed: () async {
+                    final p = await SharedPreferences.getInstance();
+                    await p.setString('dismissed_update_version', remoteVersion);
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  child: const Text('Dismiss'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    final p = await SharedPreferences.getInstance();
+                    await p.setString('dismissed_update_version', remoteVersion);
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // Offline or network error - ignore gracefully so app works completely offline
+    }
   }
 
   Future<void> _checkFirstLaunchDisclaimer() async {
@@ -841,6 +914,30 @@ class _DistanceMeasureScreenState extends State<DistanceMeasureScreen> {
     });
   }
 
+  Future<void> _confirmReset() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset distance?'),
+        content: const Text('Are you sure you want to reset the measured distance?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true && mounted) {
+      _resetMeasurement();
+    }
+  }
+
   @override
   void dispose() {
     _stopListening();
@@ -1025,7 +1122,7 @@ class _DistanceMeasureScreenState extends State<DistanceMeasureScreen> {
           OutlinedButton.icon(
             onPressed: (_tracker.accumulatedDistance == 0 && !_tracker.isMeasuring)
                 ? null
-                : _resetMeasurement,
+                : _confirmReset,
             icon: const Icon(Icons.refresh_rounded),
             label: const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
@@ -1047,6 +1144,98 @@ class SettingsScreen extends StatelessWidget {
     change(s);
     settings.value = AppSettings(s.accentIndex, s.themeIndex, s.textScale);
     saveSettings();
+  }
+
+  Future<void> _exportBackup(BuildContext context) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawHistory = prefs.getString(historyKey) ?? '[]';
+      final backupData = jsonEncode({
+        'version': 1,
+        'exported_at': DateTime.now().toIso8601String(),
+        'history': jsonDecode(rawHistory),
+      });
+
+      final now = DateTime.now();
+      final dateStr = '${now.day.toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year}';
+
+      String? outputFile = await FilePicker.platform.saveFile(
+        dialogTitle: 'Save History Backup',
+        fileName: 'eoq_history_backup_$dateStr.json',
+        bytes: utf8.encode(backupData),
+      );
+
+      if (outputFile != null) {
+        // The mobile picker writes the bytes through the selected storage provider.
+        if (!Platform.isAndroid && !Platform.isIOS) {
+          await File(outputFile).writeAsString(backupData);
+        }
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('History backup saved successfully!')),
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to save backup: $e')),
+      );
+    }
+  }
+
+  Future<void> _restoreBackup(BuildContext context) async {
+    try {
+      FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+
+      if (result != null && result.files.single.path != null) {
+        final file = File(result.files.single.path!);
+        final content = await file.readAsString();
+        final decoded = jsonDecode(content.trim());
+        List<dynamic> list = [];
+        if (decoded is List) {
+          list = decoded;
+        } else if (decoded is Map && decoded['history'] is List) {
+          list = decoded['history'];
+        } else {
+          throw Exception('Invalid backup format');
+        }
+
+        final restored = list
+            .map((item) => recordFromMap(Map<String, dynamic>.from(item)))
+            .toList();
+        final prefs = await SharedPreferences.getInstance();
+        final merged = List<CountRecord>.of(history);
+        final existing = history
+            .map((record) => jsonEncode(recordToMap(record)))
+            .toSet();
+        for (final record in restored) {
+          if (existing.add(jsonEncode(recordToMap(record)))) {
+            merged.add(record);
+          }
+        }
+        merged.sort((a, b) => b.when.compareTo(a.when));
+        final saved = await prefs.setString(
+          historyKey,
+          jsonEncode(merged.map(recordToMap).toList()),
+        );
+        if (!saved) throw StateError('Could not save restored history');
+        history
+          ..clear()
+          ..addAll(merged);
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('History restored successfully from file!')),
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to restore: $e')),
+      );
+    }
   }
 
   @override
@@ -1105,7 +1294,30 @@ class SettingsScreen extends StatelessWidget {
             child: const Text('Reset to defaults'),
           ),
           const Divider(height: 32),
-          const Text('Feedback',
+          const Text('Data Management',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('Backup'),
+                  onPressed: () => _exportBackup(context),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.download),
+                  label: const Text('Restore'),
+                  onPressed: () => _restoreBackup(context),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 32),
+          const Text('Support & Legal',
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           OutlinedButton.icon(
@@ -1114,12 +1326,26 @@ class SettingsScreen extends StatelessWidget {
             onPressed: () => Navigator.push(context,
                 MaterialPageRoute(builder: (_) => const FeedbackScreen())),
           ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.support_agent_outlined),
+            label: const Text('Contact Us'),
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ContactScreen())),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.privacy_tip_outlined),
+            label: const Text('Privacy Policy'),
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
+          ),
           const SizedBox(height: 16),
           const Text('About & Version',
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Text(
-            'EoQ Calculator v1.0.0',
+            'EoQ Calculator $appVersion',
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary),
           ),
           const SizedBox(height: 8),
@@ -1228,8 +1454,11 @@ class CountScreen extends StatefulWidget {
 }
 
 class _CountScreenState extends State<CountScreen> {
+  // Keep the existing persisted undo format. A cyclist is a separate tally.
+  static const _cyclistTap = -1;
   List<int> countsA = List<int>.filled(5, 0);
   List<int> countsB = List<int>.filled(5, 0);
+  final cyclists = [0, 0];
   List<List<int>> undoStack = [];
   late DateTime startTime;
   late DateTime endsAt;
@@ -1247,6 +1476,8 @@ class _CountScreenState extends State<CountScreen> {
     if (r != null) {
       countsA = List.of(r.countsA);
       countsB = List.of(r.countsB);
+      cyclists[0] = r.cyclistsA;
+      cyclists[1] = r.cyclistsB;
       undoStack = r.undoStack.map((e) => List<int>.of(e)).toList();
       endsAt = r.endsAt;
       startTime = endsAt.subtract(Duration(minutes: widget.mins));
@@ -1264,7 +1495,8 @@ class _CountScreenState extends State<CountScreen> {
   void _persist() {
     saveInProgress(InProgress(widget.dirA, widget.dirB, widget.road,
         widget.mins, endsAt, List.of(countsA), List.of(countsB),
-        undoStack.map((e) => List<int>.of(e)).toList()));
+        undoStack.map((e) => List<int>.of(e)).toList(),
+        cyclistsA: cyclists[0], cyclistsB: cyclists[1]));
   }
 
   void _tick() {
@@ -1281,7 +1513,8 @@ class _CountScreenState extends State<CountScreen> {
     remaining = 0;
     record = CountRecord(startTime, widget.dirA, widget.dirB, widget.mins,
         List.of(countsA), List.of(countsB),
-        roadName: widget.road, isManual: false);
+        roadName: widget.road, isManual: false,
+        cyclistsA: cyclists[0], cyclistsB: cyclists[1]);
     history.add(record!);
     saveHistory();
     saveInProgress(null);
@@ -1290,10 +1523,18 @@ class _CountScreenState extends State<CountScreen> {
   void _add(int dir, int cls) {
     if (locked || discarding) return;
     setState(() {
-      (dir == 0 ? countsA : countsB)[cls]++;
+      _changeCount(dir, cls, 1);
       undoStack.add([dir, cls]);
     });
     _persist();
+  }
+
+  void _changeCount(int dir, int cls, int delta) {
+    if (cls == _cyclistTap) {
+      cyclists[dir] += delta;
+    } else {
+      (dir == 0 ? countsA : countsB)[cls] += delta;
+    }
   }
 
   Future<void> _confirmCancel() async {
@@ -1328,7 +1569,7 @@ class _CountScreenState extends State<CountScreen> {
     if (locked || discarding || undoStack.isEmpty) return;
     setState(() {
       final u = undoStack.removeLast();
-      (u[0] == 0 ? countsA : countsB)[u[1]]--;
+      _changeCount(u[0], u[1], -1);
     });
     _persist();
   }
@@ -1348,7 +1589,7 @@ class _CountScreenState extends State<CountScreen> {
         Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
         Text('Total: ${counts.reduce((a, b) => a + b)}',
             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        for (int i = 0; i < 5; i++)
+        for (final i in [...List.generate(classNames.length, (i) => i), _cyclistTap])
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 3),
             child: SizedBox(
@@ -1370,17 +1611,20 @@ class _CountScreenState extends State<CountScreen> {
                   children: [
                     Expanded(
                       child: Row(children: [
-                        Expanded(child: CustomPaint(
+                        if (i == _cyclistTap)
+                          const Expanded(child: Icon(Icons.pedal_bike, size: 32))
+                        else
+                          Expanded(child: CustomPaint(
                           painter: VehicleSilhouette(i, enabled ? Color.alphaBlend(accent.withValues(alpha: 0.65), scheme.onSurface) : scheme.outline),
                           child: const SizedBox.expand(),
                         )),
                         const SizedBox(width: 8),
                         Flexible(child: FittedBox(fit: BoxFit.scaleDown,
-                          child: Text('${counts[i]}', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)))),
+                          child: Text('${i == _cyclistTap ? cyclists[dir] : counts[i]}', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)))),
                       ]),
                     ),
                     SizedBox(height: 23, child: FittedBox(fit: BoxFit.scaleDown,
-                      child: Text(classNames[i], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)))),
+                      child: Text(i == _cyclistTap ? 'Cyclist' : classNames[i], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)))),
                   ],
                 ),
               ),
@@ -1394,6 +1638,9 @@ class _CountScreenState extends State<CountScreen> {
   Widget build(BuildContext context) {
     final m = (remaining ~/ 60).toString().padLeft(2, '0');
     final s = (remaining % 60).toString().padLeft(2, '0');
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    // Keep the original spacing when there is no system navigation inset.
+    final bottomPadding = locked || bottomInset == 0 ? 40.0 : bottomInset + 8.0;
     return PopScope(
       canPop: locked,
       onPopInvokedWithResult: (didPop, result) {
@@ -1402,7 +1649,7 @@ class _CountScreenState extends State<CountScreen> {
       child: Scaffold(
         appBar: AppBar(title: Text(locked ? 'Count locked' : 'Counting  $m:$s')),
         body: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 40),
+          padding: EdgeInsets.fromLTRB(8, 8, 8, bottomPadding),
           child: Column(children: [
             Expanded(
               child: SingleChildScrollView(
@@ -1661,10 +1908,12 @@ class _ResultScreenState extends State<ResultScreen> {
     for (int i = 0; i < 5; i++) {
       buffer.writeln('   ${classNames[i]}: ${r.countsA[i]}');
     }
+    buffer.writeln('   Cyclists (informational): ${r.cyclistsA}');
     buffer.writeln('${r.dirB}: $totalB vehicles');
     for (int i = 0; i < 5; i++) {
       buffer.writeln('   ${classNames[i]}: ${r.countsB[i]}');
     }
+    buffer.writeln('   Cyclists (informational): ${r.cyclistsB}');
     buffer.writeln('------------------------------------');
     if (res != null) {
       buffer.writeln('Expected End of Queue: ${res.queueMax.toStringAsFixed(1)} m');
@@ -1709,7 +1958,7 @@ class _ResultScreenState extends State<ResultScreen> {
               ListTile(
                 leading: const Icon(Icons.text_snippet_outlined, size: 28),
                 title: const Text('Share as Text Summary', style: TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: const Text('Export formatted details and vehicle counts as text'),
+                subtitle: const Text('Export formatted details and counts as text'),
                 onTap: () {
                   Navigator.pop(context);
                   _shareAsText();
@@ -1807,7 +2056,7 @@ class _ResultScreenState extends State<ResultScreen> {
               Divider(color: scheme.outlineVariant, thickness: 1.5, height: 16),
             ]),
             TableRow(children: [
-              const Text('Total',
+              const Text('Vehicle total',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
               Text('$totalA',
                   textAlign: TextAlign.center,
@@ -1817,6 +2066,11 @@ class _ResultScreenState extends State<ResultScreen> {
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 17)),
+            ]),
+            TableRow(children: [
+              const Text('Cyclists (informational)', style: TextStyle(fontSize: 15)),
+              Text('${r.cyclistsA}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
+              Text('${r.cyclistsB}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
             ]),
           ],
         ),
@@ -2088,7 +2342,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 '${r.roadName.isEmpty ? '' : '[${r.roadName}] '}${r.dirA} $a  /  ${r.dirB} $b'),
             subtitle: Text(
                 '${r.when.toString().substring(0, 16)}  |  ${r.durationMins} min  |  ${r.isManual ? 'Manual' : 'Timed'}'
-                    '${r.result != null ? '  |  queue ${r.result!.queueMax.toStringAsFixed(1)} m' : ''}'),
+                    '${r.result != null ? '  |  queue ${r.result!.queueMax.toStringAsFixed(1)} m' : ''}'
+                    '${r.cyclistsA != 0 || r.cyclistsB != 0 ? '\nCyclists: ${r.dirA} ${r.cyclistsA} / ${r.dirB} ${r.cyclistsB}' : ''}'),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -2145,12 +2400,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
   late final TextEditingController nameB;
   late final List<TextEditingController> ctlA;
   late final List<TextEditingController> ctlB;
+  late final TextEditingController cyclistsCtlA;
+  late final TextEditingController cyclistsCtlB;
   late DateTime selectedDateTime;
 
   @override
   void initState() {
     super.initState();
     final rec = widget.existingRecord;
+    cyclistsCtlA = TextEditingController(text: '${rec?.cyclistsA ?? 0}');
+    cyclistsCtlB = TextEditingController(text: '${rec?.cyclistsB ?? 0}');
     if (rec != null) {
       durCtl = TextEditingController(text: rec.durationMins.toString());
       nameA = TextEditingController(text: rec.dirA);
@@ -2166,6 +2425,13 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
       ctlB = List.generate(5, (_) => TextEditingController(text: '0'));
       selectedDateTime = DateTime.now();
     }
+  }
+
+  @override
+  void dispose() {
+    cyclistsCtlA.dispose();
+    cyclistsCtlB.dispose();
+    super.dispose();
   }
 
   Future<void> _pickDateTime() async {
@@ -2209,6 +2475,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
     final rec = widget.existingRecord ??
         CountRecord(selectedDateTime, labelA, labelB, dur, a, b,
             roadName: widget.road, isManual: true);
+    rec.cyclistsA = max(0, int.tryParse(cyclistsCtlA.text) ?? 0);
+    rec.cyclistsB = max(0, int.tryParse(cyclistsCtlB.text) ?? 0);
 
     if (widget.existingRecord != null) {
       rec.when = selectedDateTime;
@@ -2288,23 +2556,29 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
                       EdgeInsets.symmetric(horizontal: 4, vertical: 10),
                       border: OutlineInputBorder()))),
         ]),
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i <= classNames.length; i++)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(children: [
-              Expanded(flex: 4, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: 68, height: 24, child: CustomPaint(painter: VehicleSilhouette(i, Theme.of(context).colorScheme.primary))), Text(classNames[i])])),
+              Expanded(flex: 4, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (i == classNames.length)
+                  Icon(Icons.pedal_bike, size: 24, color: Theme.of(context).colorScheme.primary)
+                else
+                  SizedBox(width: 68, height: 24, child: CustomPaint(painter: VehicleSilhouette(i, Theme.of(context).colorScheme.primary))),
+                Text(i == classNames.length ? 'Cyclist' : classNames[i]),
+              ])),
               const SizedBox(width: 8),
               Expanded(
                   flex: 4,
                   child: TextField(
-                      controller: ctlA[i],
+                      controller: i == classNames.length ? cyclistsCtlA : ctlA[i],
                       textAlign: TextAlign.center,
                       keyboardType: TextInputType.number)),
               const SizedBox(width: 8),
               Expanded(
                   flex: 4,
                   child: TextField(
-                      controller: ctlB[i],
+                      controller: i == classNames.length ? cyclistsCtlB : ctlB[i],
                       textAlign: TextAlign.center,
                       keyboardType: TextInputType.number)),
             ]),
@@ -2433,10 +2707,22 @@ class ChangelogScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('Changelog')),
       body: ListView(
         padding: const EdgeInsets.all(16),
-        children: const [
-          _SectionBanner(icon: Icons.update, title: 'Version 1.0.0', subtitle: 'Initial release'),
-          SizedBox(height: 12),
-          Text(
+        children: [
+          const _SectionBanner(icon: Icons.update, title: 'Version $appVersionDisplay', subtitle: 'Current release'),
+          const SizedBox(height: 12),
+          const Text(
+            '• Added history backup and restore feature in Settings.\n'
+            '• Added reset confirmation dialog to the GPS distance measuring tool.\n'
+            '• Added Contact Us & Privacy Policy support links in Settings.\n'
+            '• Added separate cyclist counts for each direction in timed and manual counts.\n'
+            '• Timed cyclist taps can be undone with Undo last.\n',
+
+            style: TextStyle(fontSize: 15, height: 1.4),
+          ),
+          const Divider(height: 32),
+          const _SectionBanner(icon: Icons.history, title: 'Version 1.0.0', subtitle: 'Initial release'),
+          const SizedBox(height: 12),
+          const Text(
             'First release: EoQ Calculator.\n'
             '• Count vehicles by class.\n'
             '• Estimate queue distance from worksite details and speed limits.\n'
@@ -2451,6 +2737,138 @@ class ChangelogScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class PrivacyPolicyScreen extends StatefulWidget {
+  const PrivacyPolicyScreen({super.key});
+  @override
+  State<PrivacyPolicyScreen> createState() => _PrivacyPolicyScreenState();
+}
+
+class _PrivacyPolicyScreenState extends State<PrivacyPolicyScreen> {
+  late final WebViewController controller;
+  bool loading = true;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(
+        onPageFinished: (_) => setState(() => loading = false),
+        onWebResourceError: (e) {
+          if (e.isForMainFrame ?? true) {
+            setState(() {
+              failed = true;
+              loading = false;
+            });
+          }
+        },
+      ))
+      ..loadRequest(Uri.parse(privacyPolicyUrl));
+  }
+
+  void _retry() {
+    setState(() {
+      failed = false;
+      loading = true;
+    });
+    controller.loadRequest(Uri.parse(privacyPolicyUrl));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Privacy Policy')),
+      body: failed
+          ? Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                    'The privacy policy needs an internet connection. Check your signal or Wi-Fi and try again.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                    onPressed: _retry, child: const Text('Try again')),
+              ]),
+        ),
+      )
+          : Stack(children: [
+        WebViewWidget(controller: controller),
+        if (loading) const Center(child: CircularProgressIndicator()),
+      ]),
+    );
+  }
+}
+
+class ContactScreen extends StatefulWidget {
+  const ContactScreen({super.key});
+  @override
+  State<ContactScreen> createState() => _ContactScreenState();
+}
+
+class _ContactScreenState extends State<ContactScreen> {
+  late final WebViewController controller;
+  bool loading = true;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(
+        onPageFinished: (_) => setState(() => loading = false),
+        onWebResourceError: (e) {
+          if (e.isForMainFrame ?? true) {
+            setState(() {
+              failed = true;
+              loading = false;
+            });
+          }
+        },
+      ))
+      ..loadRequest(Uri.parse(contactUrl));
+  }
+
+  void _retry() {
+    setState(() {
+      failed = false;
+      loading = true;
+    });
+    controller.loadRequest(Uri.parse(contactUrl));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Contact Us')),
+      body: failed
+          ? Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                    'The contact page needs an internet connection. Check your signal or Wi-Fi and try again.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                    onPressed: _retry, child: const Text('Try again')),
+              ]),
+        ),
+      )
+          : Stack(children: [
+        WebViewWidget(controller: controller),
+        if (loading) const Center(child: CircularProgressIndicator()),
+      ]),
     );
   }
 }
