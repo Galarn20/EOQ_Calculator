@@ -32,7 +32,11 @@ void main() {
     await tapLabel('Enter counts manually');
     expect(find.text('Manual count'), findsOneWidget);
 
-    Finder rowField(String label, int direction) {
+    Future<Finder> rowField(String label, int direction) async {
+      final title = find.text(label);
+      if (title.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(title, 150);
+      }
       final row = find
           .ancestor(of: find.text(label), matching: find.byType(Row))
           .first;
@@ -50,9 +54,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await enter(rowField('Car', 0), '8');
-    await enter(rowField('Road train / B-double', 1), '3');
-    await enter(rowField('Cyclist', 1), '4');
+    await enter(await rowField('Car', 0), '8');
+    await enter(await rowField('Road train / B-double', 1), '3');
+    await enter(await rowField('Cyclist', 1), '4');
     await tapLabel('Continue to calculate');
     await enter(
       find.byWidgetPredicate(
@@ -66,7 +70,13 @@ void main() {
     final record = app.history.last;
     expect(record.cyclistsB, 4);
     expect(record.result?.queueMax, 115.5);
-    expect(find.text('115.5 m'), findsWidgets);
+    final queue = find.text('115.5 m');
+    if (queue.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(queue, 150);
+    }
+    await tester.ensureVisible(queue.first);
+    await tester.pumpAndSettle();
+    expect(queue, findsWidgets);
     expect(tester.takeException(), isNull);
     final screenshot = await binding.takeScreenshot('eoq-results');
     await File('/eoq-results.png').writeAsBytes(screenshot);
