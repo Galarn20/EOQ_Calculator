@@ -1,0 +1,61 @@
+import 'package:eoq_calculator/main.dart' as app;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('EOQ opens and calculates a manual count', (tester) async {
+    await app.main();
+    await tester.pumpAndSettle();
+
+    Future<void> tapLabel(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    if (find.text('I Understand & Agree').evaluate().isNotEmpty) {
+      await tapLabel('I Understand & Agree');
+    }
+    expect(find.text('Count setup'), findsOneWidget);
+    await tapLabel('Enter counts manually');
+    expect(find.text('Manual count'), findsOneWidget);
+
+    Finder rowField(String label, int direction) {
+      final row = find
+          .ancestor(of: find.text(label), matching: find.byType(Row))
+          .first;
+      return find
+          .descendant(of: row, matching: find.byType(TextField))
+          .at(direction);
+    }
+
+    Future<void> enter(Finder field, String value) async {
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+      await tester.pumpAndSettle();
+    }
+
+    await enter(rowField('Car', 0), '8');
+    await enter(rowField('Road train / B-double', 1), '3');
+    await enter(rowField('Cyclist', 1), '4');
+    await tapLabel('Continue to calculate');
+    await enter(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Worksite length, TC to TC (m)',
+      ),
+      '250',
+    );
+    await tapLabel('Calculate');
+    final record = app.history.last;
+    expect(record.cyclistsB, 4);
+    expect(record.result?.queueMax, 115.5);
+    expect(find.text('115.5 m'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}

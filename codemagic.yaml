@@ -46,7 +46,10 @@ workflows:
             xcrun simctl io "$device_id" screenshot --display=1 test-results/ios-launch-alternate.png
           fi
           ditto -c -k --keepParent "$app" test-results/EOQ-Calculator-iOS-Simulator.zip
+          flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart > test-results/ios-smoke.json
+        test_report: test-results/ios-smoke.json
     artifacts:
       - test-results/flutter.json
+      - test-results/ios-smoke.json
       - test-results/ios-launch*.png
       - test-results/EOQ-Calculator-iOS-Simulator.zip
