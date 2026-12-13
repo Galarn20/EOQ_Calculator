@@ -15,12 +15,22 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
 
-    Future<void> tapLabel(String label) async {
-      final target = find.text(label);
+    Future<void> scrollTo(Finder target) async {
       if (target.evaluate().isEmpty) {
-        await tester.scrollUntilVisible(target, 150);
+        final pageScroll = find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(target, 150, scrollable: pageScroll);
       }
       await tester.ensureVisible(target);
+    }
+
+    Future<void> tapLabel(String label) async {
+      final target = find.text(label);
+      await scrollTo(target);
       await tester.tap(target);
       await tester.pumpAndSettle();
     }
@@ -34,9 +44,7 @@ void main() {
 
     Future<Finder> rowField(String label, int direction) async {
       final title = find.text(label);
-      if (title.evaluate().isEmpty) {
-        await tester.scrollUntilVisible(title, 150);
-      }
+      await scrollTo(title);
       final row = find
           .ancestor(of: find.text(label), matching: find.byType(Row))
           .first;
@@ -46,10 +54,7 @@ void main() {
     }
 
     Future<void> enter(Finder field, String value) async {
-      if (field.evaluate().isEmpty) {
-        await tester.scrollUntilVisible(field, 150);
-      }
-      await tester.ensureVisible(field);
+      await scrollTo(field);
       await tester.enterText(field, value);
       await tester.pumpAndSettle();
     }
@@ -71,10 +76,7 @@ void main() {
     expect(record.cyclistsB, 4);
     expect(record.result?.queueMax, 115.5);
     final queue = find.text('115.5 m');
-    if (queue.evaluate().isEmpty) {
-      await tester.scrollUntilVisible(queue, 150);
-    }
-    await tester.ensureVisible(queue.first);
+    await scrollTo(queue);
     await tester.pumpAndSettle();
     expect(queue, findsWidgets);
     expect(tester.takeException(), isNull);
