@@ -25,7 +25,7 @@ void main() {
             .first;
         await tester.scrollUntilVisible(target, 150, scrollable: pageScroll);
       }
-      await tester.ensureVisible(target);
+      await tester.ensureVisible(target.first);
     }
 
     Future<void> tapLabel(String label) async {
