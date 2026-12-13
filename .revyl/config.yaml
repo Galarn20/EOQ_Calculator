@@ -1,0 +1,34 @@
+project:
+  id: 5cc1f7e9-b15b-4bdd-9883-c7ba5b67039d
+session:
+  idle_timeout_seconds: 1800
+build:
+  framework: flutter
+  profiles:
+    preview:
+      ios:
+        app_id: 688eb851-7015-4fb2-95d4-73b086a91107
+        image: ios-macos-26-xcode-27.2
+        env:
+          BYPASS_PERMISSION_LOCATION_ALWAYS: "1"
+        setup_commands:
+          - git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git /tmp/eoq-flutter
+        build_commands:
+          - /tmp/eoq-flutter/bin/flutter build ios --simulator --debug --no-codesign
+        output_path: build/ios/iphonesimulator/Runner.app
+      android:
+        app_id: 63910427-5f76-40f4-b277-25b4a3813411
+        setup_commands:
+          - git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git /tmp/eoq-flutter
+        build_commands:
+          - /tmp/eoq-flutter/bin/flutter build apk --debug --target-platform android-x64
+        output_path: build/app/outputs/flutter-apk/app-debug.apk
+pr_review:
+  enabled: true
+  build:
+    kind: revyl
+    profile: preview
+  proof_of_changes:
+    enabled: true
+    harness:
+      kind: revyl
