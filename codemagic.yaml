@@ -40,9 +40,13 @@ workflows:
           xcrun simctl install "$device_id" "$app"
           xcrun simctl launch "$device_id" "$bundle_id"
           sleep 5
-          xcrun simctl io "$device_id" screenshot --display=1 test-results/ios-launch.png
+          # Some simulator runtimes expose two displays. Capture both when present.
+          if ! xcrun simctl io "$device_id" screenshot test-results/ios-launch.png; then
+            xcrun simctl io "$device_id" screenshot --display=3 test-results/ios-launch.png
+            xcrun simctl io "$device_id" screenshot --display=1 test-results/ios-launch-alternate.png
+          fi
           ditto -c -k --keepParent "$app" test-results/EOQ-Calculator-iOS-Simulator.zip
     artifacts:
       - test-results/flutter.json
-      - test-results/ios-launch.png
+      - test-results/ios-launch*.png
       - test-results/EOQ-Calculator-iOS-Simulator.zip
