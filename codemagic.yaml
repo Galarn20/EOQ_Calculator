@@ -24,8 +24,8 @@ workflows:
           device_id=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           runtimes = json.load(sys.stdin)["devices"]
-          devices = (d for entries in reversed(list(runtimes.values())) for d in entries)
-          iphone = next((d for d in devices if d["name"].startswith("iPhone")), None)
+          devices = [d for entries in reversed(list(runtimes.values())) for d in entries]
+          iphone = next((d for d in devices if d["name"].startswith("iPhone") and d["name"].endswith(" Pro")), None)
           if iphone is None:
               sys.exit("No available iPhone simulator")
           print(iphone["udid"])
@@ -46,11 +46,14 @@ workflows:
             xcrun simctl io "$device_id" screenshot --display=1 test-results/ios-launch-alternate.png
           fi
           ditto -c -k --keepParent "$app" test-results/EOQ-Calculator-iOS-Simulator.zip
-          flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart > test-results/ios-smoke.json
+          flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart | tee test-results/ios-smoke.json
+          app_data=$(xcrun simctl get_app_container "$device_id" "$bundle_id" data)
+          cp "$app_data/tmp/eoq-results.png" test-results/eoq-results.png
         test_report: test-results/ios-smoke.json
     artifacts:
       - test-results/flutter.json
       - test-results/ios-smoke.json
+      - test-results/eoq-results.png
       - test-results/ios-launch*.png
       - test-results/EOQ-Calculator-iOS-Simulator.zip
 

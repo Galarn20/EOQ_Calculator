@@ -1,10 +1,12 @@
+import 'dart:io';
+
 import 'package:eoq_calculator/main.dart' as app;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('EOQ opens and calculates a manual count', (tester) async {
     await app.main();
@@ -66,5 +68,7 @@ void main() {
     expect(record.result?.queueMax, 115.5);
     expect(find.text('115.5 m'), findsWidgets);
     expect(tester.takeException(), isNull);
+    final screenshot = await binding.takeScreenshot('eoq-results');
+    await File('/eoq-results.png').writeAsBytes(screenshot);
   });
 }
