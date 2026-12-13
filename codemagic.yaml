@@ -53,3 +53,25 @@ workflows:
       - test-results/ios-smoke.json
       - test-results/ios-launch*.png
       - test-results/EOQ-Calculator-iOS-Simulator.zip
+
+  ios-app-store:
+    name: EOQ Calculator App Store IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      flutter: 3.50.1
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.galarn.eoqCalculator
+      vars:
+        BYPASS_PERMISSION_LOCATION_ALWAYS: '1'
+    scripts:
+      - name: Resolve Flutter dependencies
+        script: flutter pub get
+      - name: Apply Apple distribution signing
+        script: xcode-project use-profiles
+      - name: Export signed IPA
+        script: flutter build ipa --release --no-pub --export-options-plist="$HOME/export_options.plist"
+    artifacts:
+      - build/ios/ipa/*.ipa
