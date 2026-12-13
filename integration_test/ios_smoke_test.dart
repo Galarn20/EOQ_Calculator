@@ -8,10 +8,16 @@ void main() {
 
   testWidgets('EOQ opens and calculates a manual count', (tester) async {
     await app.main();
+    await tester.pump();
+    // The splash timer can be pending even when no frame is scheduled.
+    await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
 
     Future<void> tapLabel(String label) async {
       final target = find.text(label);
+      if (target.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target, 150);
+      }
       await tester.ensureVisible(target);
       await tester.tap(target);
       await tester.pumpAndSettle();
@@ -34,6 +40,9 @@ void main() {
     }
 
     Future<void> enter(Finder field, String value) async {
+      if (field.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(field, 150);
+      }
       await tester.ensureVisible(field);
       await tester.enterText(field, value);
       await tester.pumpAndSettle();
