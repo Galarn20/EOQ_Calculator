@@ -46,9 +46,28 @@ workflows:
             xcrun simctl io "$device_id" screenshot --display=1 test-results/ios-launch-alternate.png
           fi
           ditto -c -k --keepParent "$app" test-results/EOQ-Calculator-iOS-Simulator.zip
-          flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart | tee test-results/ios-smoke.json
-          app_data=$(xcrun simctl get_app_container "$device_id" "$bundle_id" data)
-          cp "$app_data/Library/Caches/eoq-results.png" test-results/eoq-results.png
+          flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart > test-results/ios-smoke.json
+          python3 - <<'PY'
+          import base64, json
+          from pathlib import Path
+
+          report = Path("test-results/ios-smoke.json")
+          prefix = "EOQ_RESULTS_PNG:"
+          for line in report.read_text().splitlines():
+              try:
+                  event = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              message = event.get("message", "") if isinstance(event, dict) else ""
+              if message.startswith(prefix):
+                  image = base64.b64decode(message[len(prefix):], validate=True)
+                  if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                      raise SystemExit("Results screenshot is not a PNG")
+                  Path("test-results/eoq-results.png").write_bytes(image)
+                  break
+          else:
+              raise SystemExit("Results screenshot missing from the simulator report")
+          PY
         test_report: test-results/ios-smoke.json
     artifacts:
       - test-results/flutter.json
