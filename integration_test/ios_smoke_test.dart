@@ -4,6 +4,7 @@ import 'package:eoq_calculator/main.dart' as app;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -81,6 +82,7 @@ void main() {
     expect(queue, findsWidgets);
     expect(tester.takeException(), isNull);
     final screenshot = await binding.takeScreenshot('eoq-results');
-    await File('/eoq-results.png').writeAsBytes(screenshot);
+    final cache = await getTemporaryDirectory();
+    await File('${cache.path}/eoq-results.png').writeAsBytes(screenshot);
   });
 }

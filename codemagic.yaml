@@ -48,7 +48,7 @@ workflows:
           ditto -c -k --keepParent "$app" test-results/EOQ-Calculator-iOS-Simulator.zip
           flutter test --no-pub --machine -d "$device_id" integration_test/ios_smoke_test.dart | tee test-results/ios-smoke.json
           app_data=$(xcrun simctl get_app_container "$device_id" "$bundle_id" data)
-          cp "$app_data/tmp/eoq-results.png" test-results/eoq-results.png
+          cp "$app_data/Library/Caches/eoq-results.png" test-results/eoq-results.png
         test_report: test-results/ios-smoke.json
     artifacts:
       - test-results/flutter.json
